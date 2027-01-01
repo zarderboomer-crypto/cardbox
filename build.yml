@@ -1,0 +1,117 @@
+name: Build CardBOX app
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Create the app project
+        run: |
+          mkdir -p app/src/main/assets app/src/main/java/com/cardbox/app
+          cp cardbox.html app/src/main/assets/index.html
+          cat > settings.gradle <<'EOT'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOT
+          cat > app/build.gradle <<'EOT'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.cardbox.app'
+            compileSdk 34
+            defaultConfig { applicationId 'com.cardbox.app'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOT
+          cat > app/src/main/AndroidManifest.xml <<'EOT'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.CAMERA"/>
+            <application android:label="CardBOX" android:hardwareAccelerated="true"
+                android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:screenOrientation="sensorLandscape"
+                  android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOT
+          cat > app/src/main/java/com/cardbox/app/MainActivity.java <<'EOT'
+          package com.cardbox.app;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.webkit.*;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+            static final String HOME = "https://cardbox.invalid/";
+            WebView game, web;
+            LinearLayout browser;
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 1);
+              game = make();
+              web = make();
+              game.addJavascriptInterface(this, "Android");
+              game.setWebChromeClient(new WebChromeClient() {
+                @Override public void onPermissionRequest(PermissionRequest r) { r.grant(r.getResources()); }
+              });
+              game.setWebViewClient(new WebViewClient() {
+                @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                  if (!r.getUrl().toString().startsWith(HOME)) return null;
+                  try { return new WebResourceResponse("text/html", "utf-8", getAssets().open("index.html")); }
+                  catch (Exception e) { return null; }
+                }
+                @Override public void onPageFinished(WebView v, String url) {
+                  v.evaluateJavascript("app=function(k){Android.open(k)}", null);
+                }
+              });
+              web.setWebViewClient(new WebViewClient());
+              web.setWebChromeClient(new WebChromeClient());
+              Button back = new Button(this);
+              back.setText("Back to VR");
+              back.setOnClickListener(x -> close());
+              browser = new LinearLayout(this);
+              browser.setOrientation(LinearLayout.VERTICAL);
+              browser.addView(back);
+              browser.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+              browser.setVisibility(View.GONE);
+              FrameLayout root = new FrameLayout(this);
+              root.addView(game);
+              root.addView(browser);
+              root.setKeepScreenOn(true);
+              setContentView(root);
+              game.loadUrl(HOME);
+            }
+            WebView make() {
+              WebView w = new WebView(this);
+              w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setDomStorageEnabled(true);
+              w.getSettings().setMediaPlaybackRequiresUserGesture(false);
+              return w;
+            }
+            @JavascriptInterface public void open(String kind) {
+              String url = kind.equals("youtube") ? "https://m.youtube.com"
+                  : kind.equals("google") ? "https://www.google.com" : "https://itch.io/games/html5";
+              runOnUiThread(() -> { web.loadUrl(url); browser.setVisibility(View.VISIBLE); });
+            }
+            void close() { web.loadUrl("about:blank"); browser.setVisibility(View.GONE); }
+            @Override public void onBackPressed() {
+              if (browser.getVisibility() != View.VISIBLE) super.onBackPressed();
+              else if (web.canGoBack()) web.goBack();
+              else close();
+            }
+          }
+          EOT
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: CardBOX, path: app/build/outputs/apk/debug/app-debug.apk }
